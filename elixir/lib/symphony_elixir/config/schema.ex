@@ -49,6 +49,7 @@ defmodule SymphonyElixir.Config.Schema do
       field(:endpoint, :string, default: "https://api.linear.app/graphql")
       field(:api_key, :string)
       field(:project_slug, :string)
+      field(:project_number, :integer)
       field(:assignee, :string)
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
@@ -59,7 +60,7 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :active_states, :terminal_states],
+        [:kind, :endpoint, :api_key, :project_slug, :project_number, :assignee, :active_states, :terminal_states],
         empty_values: []
       )
     end
@@ -368,8 +369,8 @@ defmodule SymphonyElixir.Config.Schema do
   defp finalize_settings(settings) do
     tracker = %{
       settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
+      | api_key: resolve_tracker_api_key(settings.tracker),
+        assignee: resolve_tracker_assignee(settings.tracker)
     }
 
     workspace = %{
@@ -384,6 +385,22 @@ defmodule SymphonyElixir.Config.Schema do
     }
 
     %{settings | tracker: tracker, workspace: workspace, codex: codex}
+  end
+
+  defp resolve_tracker_api_key(%{kind: "github", api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("GITHUB_TOKEN"))
+  end
+
+  defp resolve_tracker_api_key(%{api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("LINEAR_API_KEY"))
+  end
+
+  defp resolve_tracker_assignee(%{kind: "github", assignee: assignee}) do
+    resolve_secret_setting(assignee, System.get_env("GITHUB_ASSIGNEE"))
+  end
+
+  defp resolve_tracker_assignee(%{assignee: assignee}) do
+    resolve_secret_setting(assignee, System.get_env("LINEAR_ASSIGNEE"))
   end
 
   defp normalize_keys(value) when is_map(value) do

@@ -237,6 +237,18 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.error("Linear project slug missing in WORKFLOW.md")
         state
 
+      {:error, :missing_github_token} ->
+        Logger.error("GitHub token missing in WORKFLOW.md")
+        state
+
+      {:error, :missing_github_repo} ->
+        Logger.error("GitHub repo (project_slug) missing in WORKFLOW.md")
+        state
+
+      {:error, :missing_github_project_number} ->
+        Logger.error("GitHub project_number missing in WORKFLOW.md")
+        state
+
       {:error, :missing_tracker_kind} ->
         Logger.error("Tracker kind missing in WORKFLOW.md")
 
@@ -686,7 +698,21 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       worker_host ->
+        maybe_transition_to_in_progress(issue)
         spawn_issue_on_worker_host(state, issue, attempt, recipient, worker_host)
+    end
+  end
+
+  defp maybe_transition_to_in_progress(%Issue{id: id, state: state_name}) do
+    active_states = active_state_set()
+    in_progress = "in progress"
+
+    if MapSet.member?(active_states, normalize_issue_state(state_name)) and
+         normalize_issue_state(state_name) != in_progress do
+      case Tracker.update_issue_state(id, "In Progress") do
+        :ok -> :ok
+        {:error, reason} -> Logger.warning("Failed to move issue #{id} to In Progress: #{inspect(reason)}")
+      end
     end
   end
 

@@ -3,7 +3,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   Executes client-side tool calls requested by Codex app-server turns.
   """
 
-  alias SymphonyElixir.Linear.Client
+  alias SymphonyElixir.Config
+  alias SymphonyElixir.GitHub.Client, as: GitHubClient
+  alias SymphonyElixir.Linear.Client, as: LinearClient
 
   @linear_graphql_tool "linear_graphql"
   @linear_graphql_description """
@@ -26,11 +28,42 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   }
 
+  @github_api_tool "github_api"
+  @github_api_description """
+  Call the GitHub REST API or GraphQL API using Symphony's configured auth.
+  Use this for issues, comments, labels, PRs, and project board status changes.
+  For project board status, use method=GRAPHQL and provide a query string.
+  """
+  @github_api_input_schema %{
+    "type" => "object",
+    "additionalProperties" => false,
+    "required" => ["method"],
+    "properties" => %{
+      "method" => %{
+        "type" => "string",
+        "enum" => ["GET", "POST", "PATCH", "PUT", "DELETE", "GRAPHQL"],
+        "description" => "HTTP method, or GRAPHQL for GraphQL queries/mutations."
+      },
+      "path" => %{
+        "type" => "string",
+        "description" => "GitHub REST API path, e.g. /repos/owner/repo/issues/42/comments. Required for REST methods."
+      },
+      "body" => %{
+        "type" => ["object", "null"],
+        "description" => "JSON request body. For REST: the request body. For GRAPHQL: {\"query\": \"...\", \"variables\": {...}}.",
+        "additionalProperties" => true
+      }
+    }
+  }
+
   @spec execute(String.t() | nil, term(), keyword()) :: map()
   def execute(tool, arguments, opts \\ []) do
     case tool do
       @linear_graphql_tool ->
         execute_linear_graphql(arguments, opts)
+
+      @github_api_tool ->
+        execute_github_api(arguments, opts)
 
       other ->
         failure_response(%{
@@ -44,24 +77,84 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   @spec tool_specs() :: [map()]
   def tool_specs do
-    [
-      %{
-        "name" => @linear_graphql_tool,
-        "description" => @linear_graphql_description,
-        "inputSchema" => @linear_graphql_input_schema
-      }
-    ]
+    tracker_kind = tracker_kind()
+
+    base = []
+
+    base =
+      if tracker_kind == "linear" do
+        base ++
+          [
+            %{
+              "name" => @linear_graphql_tool,
+              "description" => @linear_graphql_description,
+              "inputSchema" => @linear_graphql_input_schema
+            }
+          ]
+      else
+        base
+      end
+
+    base =
+      if tracker_kind == "github" do
+        base ++
+          [
+            %{
+              "name" => @github_api_tool,
+              "description" => @github_api_description,
+              "inputSchema" => @github_api_input_schema
+            }
+          ]
+      else
+        base
+      end
+
+    base
+  end
+
+  defp tracker_kind do
+    try do
+      Config.settings!().tracker.kind
+    rescue
+      _ -> nil
+    end
   end
 
   defp execute_linear_graphql(arguments, opts) do
-    linear_client = Keyword.get(opts, :linear_client, &Client.graphql/3)
+    linear_client = Keyword.get(opts, :linear_client, &LinearClient.graphql/3)
 
     with {:ok, query, variables} <- normalize_linear_graphql_arguments(arguments),
          {:ok, response} <- linear_client.(query, variables, []) do
       graphql_response(response)
     else
       {:error, reason} ->
-        failure_response(tool_error_payload(reason))
+        failure_response(linear_tool_error_payload(reason))
+    end
+  end
+
+  defp execute_github_api(arguments, opts) do
+    github_client = Keyword.get(opts, :github_client, &GitHubClient.rest/3)
+
+    with {:ok, method, path, body} <- normalize_github_api_arguments(arguments) do
+      result =
+        if method == :graphql do
+          github_graphql_client = Keyword.get(opts, :github_graphql_client, &GitHubClient.graphql_raw/2)
+          github_graphql_client.(body["query"] || body[:query], body["variables"] || body[:variables] || %{})
+        else
+          github_client.(method, path, body)
+        end
+
+      case result do
+        {:ok, response} ->
+          body_to_encode = if is_map(response) && Map.has_key?(response, :body), do: response.body, else: response
+          dynamic_tool_response(true, encode_payload(body_to_encode))
+
+        {:error, reason} ->
+          failure_response(github_tool_error_payload(reason))
+      end
+    else
+      {:error, reason} ->
+        failure_response(github_tool_error_payload(reason))
     end
   end
 
@@ -76,11 +169,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     case normalize_query(arguments) do
       {:ok, query} ->
         case normalize_variables(arguments) do
-          {:ok, variables} ->
-            {:ok, query, variables}
-
-          {:error, reason} ->
-            {:error, reason}
+          {:ok, variables} -> {:ok, query, variables}
+          {:error, reason} -> {:error, reason}
         end
 
       {:error, reason} ->
@@ -89,6 +179,37 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp normalize_linear_graphql_arguments(_arguments), do: {:error, :invalid_arguments}
+
+  defp normalize_github_api_arguments(arguments) when is_map(arguments) do
+    method_str = Map.get(arguments, "method") || Map.get(arguments, :method)
+    path = Map.get(arguments, "path") || Map.get(arguments, :path)
+    body = Map.get(arguments, "body") || Map.get(arguments, :body)
+
+    with {:ok, method} <- parse_http_method(method_str),
+         :ok <- validate_path(method, path) do
+      {:ok, method, path, body}
+    end
+  end
+
+  defp normalize_github_api_arguments(_), do: {:error, :invalid_github_arguments}
+
+  defp parse_http_method(m) when is_binary(m) do
+    case String.upcase(m) do
+      "GET" -> {:ok, :get}
+      "POST" -> {:ok, :post}
+      "PATCH" -> {:ok, :patch}
+      "PUT" -> {:ok, :put}
+      "DELETE" -> {:ok, :delete}
+      "GRAPHQL" -> {:ok, :graphql}
+      _ -> {:error, {:invalid_http_method, m}}
+    end
+  end
+
+  defp parse_http_method(_), do: {:error, :missing_http_method}
+
+  defp validate_path(:graphql, _path), do: :ok
+  defp validate_path(_method, path) when is_binary(path) and byte_size(path) > 0, do: :ok
+  defp validate_path(_method, _), do: {:error, :missing_github_path}
 
   defp normalize_query(arguments) do
     case Map.get(arguments, "query") || Map.get(arguments, :query) do
@@ -144,48 +265,37 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp encode_payload(payload), do: inspect(payload)
 
-  defp tool_error_payload(:missing_query) do
+  defp linear_tool_error_payload(:missing_query) do
+    %{"error" => %{"message" => "`linear_graphql` requires a non-empty `query` string."}}
+  end
+
+  defp linear_tool_error_payload(:invalid_arguments) do
     %{
       "error" => %{
-        "message" => "`linear_graphql` requires a non-empty `query` string."
+        "message" =>
+          "`linear_graphql` expects either a GraphQL query string or an object with `query` and optional `variables`."
       }
     }
   end
 
-  defp tool_error_payload(:invalid_arguments) do
+  defp linear_tool_error_payload(:invalid_variables) do
+    %{"error" => %{"message" => "`linear_graphql.variables` must be a JSON object when provided."}}
+  end
+
+  defp linear_tool_error_payload(:missing_linear_api_token) do
     %{
       "error" => %{
-        "message" => "`linear_graphql` expects either a GraphQL query string or an object with `query` and optional `variables`."
+        "message" =>
+          "Symphony is missing Linear auth. Set `tracker.api_key` in `WORKFLOW.md` or export `LINEAR_API_KEY`."
       }
     }
   end
 
-  defp tool_error_payload(:invalid_variables) do
-    %{
-      "error" => %{
-        "message" => "`linear_graphql.variables` must be a JSON object when provided."
-      }
-    }
+  defp linear_tool_error_payload({:linear_api_status, status}) do
+    %{"error" => %{"message" => "Linear GraphQL request failed with HTTP #{status}.", "status" => status}}
   end
 
-  defp tool_error_payload(:missing_linear_api_token) do
-    %{
-      "error" => %{
-        "message" => "Symphony is missing Linear auth. Set `linear.api_key` in `WORKFLOW.md` or export `LINEAR_API_KEY`."
-      }
-    }
-  end
-
-  defp tool_error_payload({:linear_api_status, status}) do
-    %{
-      "error" => %{
-        "message" => "Linear GraphQL request failed with HTTP #{status}.",
-        "status" => status
-      }
-    }
-  end
-
-  defp tool_error_payload({:linear_api_request, reason}) do
+  defp linear_tool_error_payload({:linear_api_request, reason}) do
     %{
       "error" => %{
         "message" => "Linear GraphQL request failed before receiving a successful response.",
@@ -194,13 +304,50 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload(reason) do
+  defp linear_tool_error_payload(reason) do
+    %{"error" => %{"message" => "Linear GraphQL tool execution failed.", "reason" => inspect(reason)}}
+  end
+
+  defp github_tool_error_payload(:missing_http_method) do
+    %{"error" => %{"message" => "`github_api` requires a `method` field (GET, POST, PATCH, PUT, DELETE)."}}
+  end
+
+  defp github_tool_error_payload({:invalid_http_method, m}) do
+    %{"error" => %{"message" => "Invalid HTTP method: #{inspect(m)}. Use GET, POST, PATCH, PUT, or DELETE."}}
+  end
+
+  defp github_tool_error_payload(:missing_github_path) do
+    %{"error" => %{"message" => "`github_api` requires a non-empty `path` string."}}
+  end
+
+  defp github_tool_error_payload(:invalid_github_arguments) do
+    %{"error" => %{"message" => "`github_api` expects an object with `method` and `path` fields."}}
+  end
+
+  defp github_tool_error_payload(:missing_github_token) do
     %{
       "error" => %{
-        "message" => "Linear GraphQL tool execution failed.",
+        "message" =>
+          "Symphony is missing GitHub auth. Set `tracker.api_key` in `WORKFLOW.md` or export `GITHUB_TOKEN`."
+      }
+    }
+  end
+
+  defp github_tool_error_payload({:github_api_status, status}) do
+    %{"error" => %{"message" => "GitHub API request failed with HTTP #{status}.", "status" => status}}
+  end
+
+  defp github_tool_error_payload({:github_api_request, reason}) do
+    %{
+      "error" => %{
+        "message" => "GitHub API request failed before receiving a successful response.",
         "reason" => inspect(reason)
       }
     }
+  end
+
+  defp github_tool_error_payload(reason) do
+    %{"error" => %{"message" => "GitHub API tool execution failed.", "reason" => inspect(reason)}}
   end
 
   defp supported_tool_names do
