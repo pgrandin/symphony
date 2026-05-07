@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 export PATH="$HOME/.local/bin:$HOME/node_modules/.bin:$PATH"
+export GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"
 
 mix escript.build
 

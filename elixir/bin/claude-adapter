@@ -1,0 +1,233 @@
+#!/home/pierre-l/.venv-symphony/bin/python3
+"""
+Symphony ↔ Claude adapter.
+
+Implements the Codex app-server JSON-RPC 2.0 protocol over stdio so Symphony
+can drive Claude as its agent instead of Codex.  Tool calls are executed
+natively (no round-trip through Symphony) using the Anthropic Python SDK.
+"""
+
+import json
+import os
+import sys
+import uuid
+
+import anthropic
+import httpx
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+CLAUDE_MODEL = os.environ.get("SYMPHONY_CLAUDE_MODEL", "claude-sonnet-4-6")
+
+SYSTEM_PROMPT = (
+    "You are an autonomous software engineering agent running inside the Symphony "
+    "orchestration system.  Work end-to-end to complete the assigned GitHub issue. "
+    "Never ask for human input.  If blocked by missing credentials or permissions, "
+    "document the blocker in a GitHub comment and stop."
+)
+
+# ---------------------------------------------------------------------------
+# Per-thread state
+# ---------------------------------------------------------------------------
+
+_thread_messages: dict[str, list] = {}   # conversation history
+_thread_tools: dict[str, list] = {}      # dynamic tool specs
+
+
+# ---------------------------------------------------------------------------
+# Stdio helpers
+# ---------------------------------------------------------------------------
+
+def send(msg: dict) -> None:
+    print(json.dumps(msg), flush=True)
+
+
+def log(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Protocol handlers
+# ---------------------------------------------------------------------------
+
+def handle_initialize(msg: dict) -> None:
+    send({
+        "id": msg["id"],
+        "result": {
+            "serverInfo": {"name": "claude-adapter", "version": "0.1.0"},
+            "capabilities": {},
+        },
+    })
+
+
+def handle_thread_start(msg: dict) -> str:
+    params = msg.get("params", {})
+    tid = str(uuid.uuid4())
+    _thread_messages[tid] = []
+    _thread_tools[tid] = params.get("dynamicTools", [])
+    send({"id": msg["id"], "result": {"thread": {"id": tid}}})
+    return tid
+
+
+def handle_turn_start(msg: dict) -> None:
+    params = msg.get("params", {})
+    tid = params.get("threadId", "")
+    turn_id = str(uuid.uuid4())
+
+    prompt = "\n".join(
+        item.get("text", "")
+        for item in params.get("input", [])
+        if item.get("type") == "text"
+    )
+
+    send({"id": msg["id"], "result": {"turn": {"id": turn_id}}})
+    send({"method": "thread/status/changed", "params": {"status": "running"}})
+    send({"method": "turn/started", "params": {"turnId": turn_id}})
+
+    messages = list(_thread_messages.get(tid, []))
+    tools = _build_anthropic_tools(_thread_tools.get(tid, []))
+    messages.append({"role": "user", "content": prompt})
+
+    try:
+        messages = _run_with_tools(messages, tools)
+        _thread_messages[tid] = messages
+        send({"method": "turn/completed", "params": {"turnId": turn_id}})
+    except Exception as exc:
+        log(f"[claude-adapter] turn failed: {exc}")
+        send({"method": "turn/failed", "params": {"turnId": turn_id, "error": str(exc)}})
+
+
+# ---------------------------------------------------------------------------
+# Claude + tool use loop
+# ---------------------------------------------------------------------------
+
+def _run_with_tools(messages: list, tools: list) -> list:
+    client = anthropic.Anthropic()
+
+    while True:
+        kwargs: dict = {
+            "model": CLAUDE_MODEL,
+            "max_tokens": 8096,
+            "system": SYSTEM_PROMPT,
+            "messages": messages,
+        }
+        if tools:
+            kwargs["tools"] = tools
+
+        response = client.messages.create(**kwargs)
+        messages = messages + [{"role": "assistant", "content": response.content}]
+
+        if response.stop_reason == "tool_use":
+            tool_results = []
+            for block in response.content:
+                if block.type == "tool_use":
+                    log(f"[claude-adapter] tool call: {block.name}")
+                    result = _execute_tool(block.name, block.input)
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": json.dumps(result),
+                    })
+            messages = messages + [{"role": "user", "content": tool_results}]
+        else:
+            break
+
+    return messages
+
+
+# ---------------------------------------------------------------------------
+# Tool execution
+# ---------------------------------------------------------------------------
+
+def _execute_tool(name: str, args: dict) -> dict:
+    if name == "github_api":
+        return _github_api(args)
+    return {"error": f"Unknown tool: {name}"}
+
+
+def _github_api(args: dict) -> dict:
+    method = (args.get("method") or "GET").upper()
+    path = args.get("path") or ""
+    body = args.get("body")
+
+    headers = {
+        "Authorization": f"Bearer {os.environ.get('GITHUB_TOKEN', '')}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    try:
+        if method == "GRAPHQL":
+            resp = httpx.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={
+                    "query": (body or {}).get("query", ""),
+                    "variables": (body or {}).get("variables", {}),
+                },
+                timeout=30,
+            )
+        else:
+            resp = httpx.request(
+                method,
+                f"https://api.github.com{path}",
+                headers=headers,
+                json=body,
+                timeout=30,
+            )
+        return resp.json()
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# Tool spec translation
+# ---------------------------------------------------------------------------
+
+def _build_anthropic_tools(dynamic_tools: list) -> list:
+    result = []
+    for tool in dynamic_tools:
+        name = tool.get("name", "")
+        if not name:
+            continue
+        result.append({
+            "name": name,
+            "description": (tool.get("description") or "").strip(),
+            "input_schema": tool.get("inputSchema") or {"type": "object", "properties": {}},
+        })
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    log(f"[claude-adapter] starting, model={CLAUDE_MODEL}")
+
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+
+        method = msg.get("method")
+
+        if method == "initialize":
+            handle_initialize(msg)
+        elif method == "initialized":
+            pass
+        elif method == "thread/start":
+            handle_thread_start(msg)
+        elif method == "turn/start":
+            handle_turn_start(msg)
+        # stop_session and others are silently ignored
+
+
+if __name__ == "__main__":
+    main()

@@ -21,7 +21,7 @@ agent:
   max_concurrent_agents: 10
   max_turns: 20
 codex:
-  command: /home/pierre-l/.local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex/codex --config shell_environment_policy.inherit=all --config 'model="gpt-5.5"' --config model_reasoning_effort=xhigh app-server
+  command: /mnt/home/pierre-l/symfony/symphony/elixir/bin/claude-adapter
   approval_policy: never
   thread_sandbox: workspace-write
   turn_sandbox_policy:
