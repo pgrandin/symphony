@@ -711,12 +711,10 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_transition_to_in_progress(%Issue{id: id, state: state_name}) do
-    active_states = active_state_set()
-    in_progress = "in progress"
+  @states_that_auto_transition_to_in_progress MapSet.new(["symphony", "todo"])
 
-    if MapSet.member?(active_states, normalize_issue_state(state_name)) and
-         normalize_issue_state(state_name) != in_progress do
+  defp maybe_transition_to_in_progress(%Issue{id: id, state: state_name}) do
+    if MapSet.member?(@states_that_auto_transition_to_in_progress, normalize_issue_state(state_name)) do
       case Tracker.update_issue_state(id, "In Progress") do
         :ok -> :ok
         {:error, reason} -> Logger.warning("Failed to move issue #{id} to In Progress: #{inspect(reason)}")

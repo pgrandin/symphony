@@ -98,6 +98,16 @@ defmodule SymphonyElixir.Notion.Client do
     end
   end
 
+  @spec set_url(String.t(), String.t()) :: :ok | {:error, term()}
+  def set_url(page_id, url) when is_binary(page_id) and is_binary(url) do
+    payload = %{"properties" => %{"URL" => %{"url" => url}}}
+
+    case rest(:patch, "/pages/#{page_id}", payload) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # REST helper (also used by dynamic tool)
   # ---------------------------------------------------------------------------
@@ -138,8 +148,19 @@ defmodule SymphonyElixir.Notion.Client do
     if statuses == [] do
       {:ok, []}
     else
-      filter = build_status_filter(statuses)
-      do_query_paginated(database_id, filter, nil, [])
+      issues =
+        statuses
+        |> Enum.flat_map(fn status ->
+          filter = %{"property" => "Status", "select" => %{"equals" => status}}
+
+          case do_query_paginated(database_id, filter, nil, []) do
+            {:ok, pages} -> pages
+            {:error, _} -> []
+          end
+        end)
+        |> Enum.uniq_by(& &1.id)
+
+      {:ok, issues}
     end
   end
 
@@ -176,18 +197,6 @@ defmodule SymphonyElixir.Notion.Client do
     end
   end
 
-  defp build_status_filter([single]) do
-    %{"property" => "Status", "select" => %{"equals" => single}}
-  end
-
-  defp build_status_filter(statuses) do
-    conditions = Enum.map(statuses, fn s ->
-      %{"property" => "Status", "select" => %{"equals" => s}}
-    end)
-
-    %{"or" => conditions}
-  end
-
   defp maybe_put_cursor(body, nil), do: body
   defp maybe_put_cursor(body, cursor), do: Map.put(body, "start_cursor", cursor)
 
@@ -196,14 +205,18 @@ defmodule SymphonyElixir.Notion.Client do
   # ---------------------------------------------------------------------------
 
   defp normalize_page(%{"id" => id, "properties" => props} = page) when is_map(props) do
+    identifier = rich_text_value(props["Identifier"]) || short_id(id)
+    title = title_value(props["Title"]) || ""
+    branch = rich_text_value(props["Branch"]) || derive_branch_name(identifier, title)
+
     %Issue{
       id: id,
-      identifier: rich_text_value(props["Identifier"]) || short_id(id),
-      title: title_value(props["Title"]) || "",
+      identifier: identifier,
+      title: title,
       description: rich_text_value(props["Description"]),
       priority: number_value(props["Priority"]),
       state: select_value(props["Status"]),
-      branch_name: rich_text_value(props["Branch"]),
+      branch_name: branch,
       url: url_value(props["userDefined:URL"]) || url_value(props["URL"]) || notion_page_url(id),
       assignee_id: nil,
       blocked_by: [],
@@ -240,6 +253,20 @@ defmodule SymphonyElixir.Notion.Client do
   end
 
   defp multi_select_values(_), do: []
+
+  defp derive_branch_name(identifier, title) when is_binary(identifier) and is_binary(title) do
+    slug =
+      title
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+      |> String.slice(0, 40)
+
+    id_slug = identifier |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-")
+    "symphony/#{id_slug}-#{slug}"
+  end
+
+  defp derive_branch_name(_, _), do: nil
 
   defp notion_page_url(id) do
     "https://www.notion.so/#{String.replace(id, "-", "")}"
