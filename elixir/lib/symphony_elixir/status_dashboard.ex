@@ -430,6 +430,7 @@ defmodule SymphonyElixir.StatusDashboard do
   end
 
   defp tracker_project_url("github", repo), do: "https://github.com/#{repo}/issues"
+  defp tracker_project_url("notion", db_id), do: "https://www.notion.so/#{String.replace(db_id, "-", "")}"
   defp tracker_project_url(_kind, project_slug), do: "https://linear.app/project/#{project_slug}/issues"
 
   defp dashboard_url do

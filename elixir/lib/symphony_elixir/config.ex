@@ -119,7 +119,7 @@ defmodule SymphonyElixir.Config do
       is_nil(settings.tracker.kind) ->
         {:error, :missing_tracker_kind}
 
-      settings.tracker.kind not in ["linear", "github", "memory"] ->
+      settings.tracker.kind not in ["linear", "github", "notion", "memory"] ->
         {:error, {:unsupported_tracker_kind, settings.tracker.kind}}
 
       settings.tracker.kind == "linear" and not is_binary(settings.tracker.api_key) ->
@@ -136,6 +136,12 @@ defmodule SymphonyElixir.Config do
 
       settings.tracker.kind == "github" and not is_integer(settings.tracker.project_number) ->
         {:error, :missing_github_project_number}
+
+      settings.tracker.kind == "notion" and not is_binary(settings.tracker.api_key) ->
+        {:error, :missing_notion_token}
+
+      settings.tracker.kind == "notion" and not is_binary(settings.tracker.project_slug) ->
+        {:error, :missing_notion_database_id}
 
       true ->
         :ok

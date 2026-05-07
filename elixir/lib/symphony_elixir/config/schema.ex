@@ -391,6 +391,10 @@ defmodule SymphonyElixir.Config.Schema do
     resolve_secret_setting(api_key, System.get_env("GITHUB_TOKEN"))
   end
 
+  defp resolve_tracker_api_key(%{kind: "notion", api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("NOTION_TOKEN"))
+  end
+
   defp resolve_tracker_api_key(%{api_key: api_key}) do
     resolve_secret_setting(api_key, System.get_env("LINEAR_API_KEY"))
   end

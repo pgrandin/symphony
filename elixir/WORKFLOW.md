@@ -1,15 +1,13 @@
 ---
 tracker:
-  kind: github
-  project_slug: "pgrandin/symphony-test"
-  api_key: $GITHUB_TOKEN
-  project_number: 4
+  kind: notion
+  project_slug: "5e89c43fd4c34919a59076d638515f37"
+  api_key: $NOTION_TOKEN
   active_states:
     - Symphony
     - In Progress
   terminal_states:
     - Done
-    - closed
 polling:
   interval_ms: 5000
 workspace:

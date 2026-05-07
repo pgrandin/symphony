@@ -249,6 +249,14 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.error("GitHub project_number missing in WORKFLOW.md")
         state
 
+      {:error, :missing_notion_token} ->
+        Logger.error("Notion token missing in WORKFLOW.md")
+        state
+
+      {:error, :missing_notion_database_id} ->
+        Logger.error("Notion database ID (project_slug) missing in WORKFLOW.md")
+        state
+
       {:error, :missing_tracker_kind} ->
         Logger.error("Tracker kind missing in WORKFLOW.md")
 
@@ -276,7 +284,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       {:error, reason} ->
-        Logger.error("Failed to fetch from Linear: #{inspect(reason)}")
+        Logger.error("Failed to fetch candidate issues: #{inspect(reason)}")
         state
 
       false ->

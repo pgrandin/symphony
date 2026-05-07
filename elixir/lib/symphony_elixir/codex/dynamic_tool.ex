@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   alias SymphonyElixir.Config
   alias SymphonyElixir.GitHub.Client, as: GitHubClient
   alias SymphonyElixir.Linear.Client, as: LinearClient
+  alias SymphonyElixir.Notion.Client, as: NotionClient
 
   @linear_graphql_tool "linear_graphql"
   @linear_graphql_description """
@@ -56,6 +57,33 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   }
 
+  @notion_api_tool "notion_api"
+  @notion_api_description """
+  Call the Notion REST API using Symphony's configured auth. Use this to read or
+  write pages, comments, and database entries for the current issue.
+  """
+  @notion_api_input_schema %{
+    "type" => "object",
+    "additionalProperties" => false,
+    "required" => ["method", "path"],
+    "properties" => %{
+      "method" => %{
+        "type" => "string",
+        "enum" => ["GET", "POST", "PATCH", "DELETE"],
+        "description" => "HTTP method."
+      },
+      "path" => %{
+        "type" => "string",
+        "description" => "Notion API path, e.g. /pages/{id}, /comments, /databases/{id}/query"
+      },
+      "body" => %{
+        "type" => ["object", "null"],
+        "description" => "Optional JSON request body.",
+        "additionalProperties" => true
+      }
+    }
+  }
+
   @spec execute(String.t() | nil, term(), keyword()) :: map()
   def execute(tool, arguments, opts \\ []) do
     case tool do
@@ -64,6 +92,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
       @github_api_tool ->
         execute_github_api(arguments, opts)
+
+      @notion_api_tool ->
+        execute_notion_api(arguments, opts)
 
       other ->
         failure_response(%{
@@ -96,13 +127,27 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       end
 
     base =
-      if tracker_kind == "github" do
+      if tracker_kind in ["github", "notion"] do
         base ++
           [
             %{
               "name" => @github_api_tool,
               "description" => @github_api_description,
               "inputSchema" => @github_api_input_schema
+            }
+          ]
+      else
+        base
+      end
+
+    base =
+      if tracker_kind == "notion" do
+        base ++
+          [
+            %{
+              "name" => @notion_api_tool,
+              "description" => @notion_api_description,
+              "inputSchema" => @notion_api_input_schema
             }
           ]
       else
@@ -192,6 +237,43 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp normalize_github_api_arguments(_), do: {:error, :invalid_github_arguments}
+
+  defp execute_notion_api(arguments, opts) do
+    notion_client = Keyword.get(opts, :notion_client, &NotionClient.rest/3)
+
+    with {:ok, method, path, body} <- normalize_notion_api_arguments(arguments),
+         {:ok, response} <- notion_client.(method, path, body) do
+      dynamic_tool_response(true, encode_payload(response.body))
+    else
+      {:error, reason} ->
+        failure_response(notion_tool_error_payload(reason))
+    end
+  end
+
+  defp normalize_notion_api_arguments(arguments) when is_map(arguments) do
+    method_str = Map.get(arguments, "method") || Map.get(arguments, :method)
+    path = Map.get(arguments, "path") || Map.get(arguments, :path)
+    body = Map.get(arguments, "body") || Map.get(arguments, :body)
+
+    with {:ok, method} <- parse_notion_method(method_str),
+         :ok <- validate_path(method, path) do
+      {:ok, method, path, body}
+    end
+  end
+
+  defp normalize_notion_api_arguments(_), do: {:error, :invalid_notion_arguments}
+
+  defp parse_notion_method(m) when is_binary(m) do
+    case String.upcase(m) do
+      "GET" -> {:ok, :get}
+      "POST" -> {:ok, :post}
+      "PATCH" -> {:ok, :patch}
+      "DELETE" -> {:ok, :delete}
+      _ -> {:error, {:invalid_http_method, m}}
+    end
+  end
+
+  defp parse_notion_method(_), do: {:error, :missing_http_method}
 
   defp parse_http_method(m) when is_binary(m) do
     case String.upcase(m) do
@@ -348,6 +430,26 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp github_tool_error_payload(reason) do
     %{"error" => %{"message" => "GitHub API tool execution failed.", "reason" => inspect(reason)}}
+  end
+
+  defp notion_tool_error_payload(:missing_notion_token) do
+    %{
+      "error" => %{
+        "message" => "Symphony is missing Notion auth. Set `tracker.api_key` in `WORKFLOW.md` or export `NOTION_TOKEN`."
+      }
+    }
+  end
+
+  defp notion_tool_error_payload({:notion_api_status, status}) do
+    %{"error" => %{"message" => "Notion API request failed with HTTP #{status}.", "status" => status}}
+  end
+
+  defp notion_tool_error_payload({:notion_api_request, reason}) do
+    %{"error" => %{"message" => "Notion API request failed.", "reason" => inspect(reason)}}
+  end
+
+  defp notion_tool_error_payload(reason) do
+    %{"error" => %{"message" => "Notion API tool execution failed.", "reason" => inspect(reason)}}
   end
 
   defp supported_tool_names do
