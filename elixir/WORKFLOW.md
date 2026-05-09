@@ -2,6 +2,7 @@
 tracker:
   kind: notion
   project_slug: "5e89c43fd4c34919a59076d638515f37"
+  repo_url: https://github.com/pgrandin/symphony-test
   api_key: $NOTION_TOKEN
   active_states:
     - Symphony
@@ -15,8 +16,6 @@ polling:
 workspace:
   root: ~/code/symphony-workspaces
 hooks:
-  after_create: |
-    git clone --depth 1 https://github.com/pgrandin/symphony-test .
   before_remove: |
     cd elixir && mise exec -- mix workspace.before_remove
 agent:

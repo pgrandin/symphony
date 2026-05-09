@@ -208,22 +208,36 @@ defmodule SymphonyElixir.Workspace do
   end
 
   defp maybe_run_after_create_hook(workspace, issue_context, created?, worker_host) do
-    hooks = Config.settings!().hooks
-
     case created? do
-      true ->
-        case hooks.after_create do
-          nil ->
-            :ok
-
-          command ->
-            run_hook(command, workspace, issue_context, "after_create", worker_host)
-        end
-
       false ->
         :ok
+
+      true ->
+        settings = Config.settings!()
+        command = settings.hooks.after_create || default_after_create(settings.tracker.repo_url)
+
+        case command do
+          nil -> :ok
+          cmd -> run_hook(cmd, workspace, issue_context, "after_create", worker_host)
+        end
     end
   end
+
+  defp default_after_create(nil), do: nil
+
+  defp default_after_create(repo_url) when is_binary(repo_url) do
+    "git clone --depth 1 #{shell_escape(repo_url)} ."
+  end
+
+  defp default_after_create(repo_urls) when is_list(repo_urls) do
+    repo_urls
+    |> Enum.map(fn url ->
+      dir = url |> String.split("/") |> List.last() |> String.replace_suffix(".git", "")
+      "git clone --depth 1 #{shell_escape(url)} #{shell_escape(dir)}"
+    end)
+    |> Enum.join(" && ")
+  end
+
 
   defp maybe_run_before_remove_hook(workspace, nil) do
     hooks = Config.settings!().hooks

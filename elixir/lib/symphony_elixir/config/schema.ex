@@ -11,6 +11,25 @@ defmodule SymphonyElixir.Config.Schema do
 
   @type t :: %__MODULE__{}
 
+  defmodule StringOrList do
+    @moduledoc false
+    @behaviour Ecto.Type
+
+    def type, do: :string
+    def embed_as(_), do: :self
+    def equal?(a, b), do: a == b
+
+    def cast(v) when is_binary(v), do: {:ok, v}
+    def cast(v) when is_list(v), do: {:ok, v}
+    def cast(_), do: :error
+
+    def load(v) when is_binary(v) or is_list(v), do: {:ok, v}
+    def load(_), do: :error
+
+    def dump(v) when is_binary(v) or is_list(v), do: {:ok, v}
+    def dump(_), do: :error
+  end
+
   defmodule StringOrMap do
     @moduledoc false
     @behaviour Ecto.Type
@@ -50,6 +69,7 @@ defmodule SymphonyElixir.Config.Schema do
       field(:api_key, :string)
       field(:project_slug, :string)
       field(:project_number, :integer)
+      field(:repo_url, StringOrList)
       field(:assignee, :string)
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
@@ -60,7 +80,7 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :project_number, :assignee, :active_states, :terminal_states],
+        [:kind, :endpoint, :api_key, :project_slug, :project_number, :repo_url, :assignee, :active_states, :terminal_states],
         empty_values: []
       )
     end
